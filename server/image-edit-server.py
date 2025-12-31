@@ -24,7 +24,7 @@ RESULTS_DIR = os.path.abspath("./results")
 os.makedirs(RESULTS_DIR, exist_ok=True)
 
 # Model timeout configuration (in minutes)
-MODEL_TIMEOUT_MINUTES = float(os.environ.get("MODEL_TIMEOUT_MINUTES", "30"))
+MODEL_TIMEOUT_MINUTES = float(os.environ.get("MODEL_TIMEOUT_MINUTES", "60"))
 
 # Limit concurrent jobs; start with 1 to avoid OOM, raise to 2 if GPUs can handle it.
 EXECUTOR = ThreadPoolExecutor(max_workers=1)
@@ -57,7 +57,7 @@ def load_model():
     global PIPELINE
     print(f"Loading model... (timeout set to {MODEL_TIMEOUT_MINUTES} minutes)")
     PIPELINE = QwenImageEditPlusPipeline.from_pretrained(
-        "Qwen/Qwen-Image-Edit-2509",
+        "Qwen/Qwen-Image-Edit-2511",
         torch_dtype=torch.bfloat16,
         device_map="balanced",     # or "auto", "balanced_low_0"
         # max_memory={0: "20GiB", 1: "20GiB"},  # uncomment/tune if needed
@@ -77,12 +77,22 @@ def unload_model():
         print("Unloading model from GPU memory...")
         del PIPELINE
         PIPELINE = None
-        torch.cuda.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         print("Model unloaded successfully")
 
 def check_and_unload_model():
     global UNLOAD_TIMER
     with PIPELINE_LOCK:
+        # Check if any jobs are still running or queued
+        with JOBS_LOCK:
+            active_jobs = any(j.status in ("queued", "running") for j in JOBS.values())
+
+        if active_jobs:
+            # Don't unload while jobs are active, reschedule check
+            schedule_unload_check()
+            return
+
         current_time = time.time()
         if current_time - LAST_REQUEST_TIME >= MODEL_TIMEOUT_MINUTES * 60:
             unload_model()
@@ -155,7 +165,7 @@ def _run_edit(job_id, images, prompt, negative_prompt, steps, true_cfg_scale, se
         # Ensure model is loaded before processing
         ensure_model_loaded()
 
-        gen = torch.manual_seed(seed) if seed is not None else torch.Generator(device="cuda")
+        gen = torch.manual_seed(seed) if seed is not None else torch.Generator()
 
         # discover what tensors the pipeline allows to pass into the callback
         allowed = []
@@ -212,7 +222,7 @@ def old_run_edit(
     try:
         _set_job(job_id, status="running", progress=0.0)
 
-        gen = torch.manual_seed(seed) if seed is not None else torch.Generator(device="cuda")
+        gen = torch.manual_seed(seed) if seed is not None else torch.Generator()
 
         # progress callback
         def cb(step: int, timestep: int, _latents):
@@ -337,11 +347,17 @@ async def submit_edit(
 
 @app.get("/jobs/{job_id}")
 def get_job(job_id: str):
+    global LAST_REQUEST_TIME
+
+    # Update last request time to keep model alive while clients are polling
+    with PIPELINE_LOCK:
+        LAST_REQUEST_TIME = time.time()
+
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="job not found")
-        # Don’t leak internal paths in public schema; include a public URL if done.
+        # Don't leak internal paths in public schema; include a public URL if done.
         payload = job.dict()
         if job.result_path and os.path.exists(job.result_path):
             filename = os.path.basename(job.result_path)
