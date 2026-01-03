@@ -116,3 +116,5 @@ Network Trash Folder
 Temporary Items
 .apdisk
 __pycache__
+server/model
+server/results

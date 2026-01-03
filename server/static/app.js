@@ -40,16 +40,22 @@ const sparkleIcon = document.querySelector('.sparkle-icon');
 stepsSlider.addEventListener('input', updateStepsValue);
 cfgSlider.addEventListener('input', updateCfgValue);
 generateBtn.addEventListener('click', generateImage);
-downloadBtn.addEventListener('click', downloadResult);
 newBtn.addEventListener('click', resetForNewEdit);
 unloadBtn.addEventListener('click', unloadModel);
 addImageBtn.addEventListener('click', addImageSlot);
 
 // Initialize
-document.addEventListener('DOMContentLoaded', () => {
+function init() {
     initializeImageSlots();
     startHealthCheck();
-});
+}
+
+// Handle case where DOMContentLoaded already fired (script at end of body)
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+} else {
+    init();
+}
 
 // Image slot management functions
 function initializeImageSlots() {
