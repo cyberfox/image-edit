@@ -9,16 +9,26 @@ import Foundation
 import UIKit
 import Combine
 
+struct PendingDeletion: Codable {
+    let imageURL: String
+    let apiEndpoint: String
+    let createdAt: Date
+    var lastAttemptedAt: Date?
+}
+
 class HistoryManager: ObservableObject {
     static let shared = HistoryManager()
-    
+
     @Published var items: [HistoryItem] = []
-    
+    private var pendingDeletions: [PendingDeletion] = []
+
     private let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
     private let historyFile = "image_history.json"
-    
+    private let pendingDeletionsFile = "pending_deletions.json"
+
     private init() {
         loadHistory()
+        loadPendingDeletions()
     }
     
     // Save a new history item
@@ -89,9 +99,9 @@ class HistoryManager: ObservableObject {
     // Load history from disk
     private func loadHistory() {
         let url = documentsPath.appendingPathComponent(historyFile)
-        
+
         guard FileManager.default.fileExists(atPath: url.path) else { return }
-        
+
         do {
             let data = try Data(contentsOf: url)
             let decoder = JSONDecoder()
@@ -99,6 +109,96 @@ class HistoryManager: ObservableObject {
             items = try decoder.decode([HistoryItem].self, from: data)
         } catch {
             print("Failed to load history: \(error)")
+        }
+    }
+
+    // MARK: - Pending Deletions
+
+    private func savePendingDeletions() {
+        let url = documentsPath.appendingPathComponent(pendingDeletionsFile)
+
+        do {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(pendingDeletions)
+            try data.write(to: url)
+        } catch {
+            print("Failed to save pending deletions: \(error)")
+        }
+    }
+
+    private func loadPendingDeletions() {
+        let url = documentsPath.appendingPathComponent(pendingDeletionsFile)
+
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+
+        do {
+            let data = try Data(contentsOf: url)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            pendingDeletions = try decoder.decode([PendingDeletion].self, from: data)
+        } catch {
+            print("Failed to load pending deletions: \(error)")
+        }
+    }
+
+    // Delete item with server sync attempt
+    func deleteItemWithServerSync(_ item: HistoryItem, using apiClient: APIClient) {
+        // Remove from local storage immediately
+        items.removeAll { $0.id == item.id }
+        saveHistory()
+
+        // Attempt server deletion in background
+        Task {
+            do {
+                try await apiClient.deleteResult(imageURL: item.imageURL, apiEndpoint: item.apiEndpoint)
+                // Success - no need to track
+            } catch {
+                // Failed - add to pending deletions for later retry
+                let pending = PendingDeletion(
+                    imageURL: item.imageURL,
+                    apiEndpoint: item.apiEndpoint,
+                    createdAt: Date(),
+                    lastAttemptedAt: Date()
+                )
+                pendingDeletions.append(pending)
+                savePendingDeletions()
+            }
+        }
+    }
+
+    // Retry pending deletions for a specific endpoint
+    func retryPendingDeletions(for apiEndpoint: String, using apiClient: APIClient) {
+        let oneHourAgo = Date().addingTimeInterval(-3600)
+
+        Task {
+            var indicesToRemove: [Int] = []
+
+            for (index, pending) in pendingDeletions.enumerated() {
+                // Only retry for matching endpoint
+                guard pending.apiEndpoint == apiEndpoint else { continue }
+
+                // Don't retry if attempted less than 1 hour ago
+                if let lastAttempt = pending.lastAttemptedAt, lastAttempt > oneHourAgo {
+                    continue
+                }
+
+                do {
+                    try await apiClient.deleteResult(imageURL: pending.imageURL, apiEndpoint: pending.apiEndpoint)
+                    // Success - mark for removal
+                    indicesToRemove.append(index)
+                } catch {
+                    // Failed - update lastAttemptedAt (keep in list)
+                    pendingDeletions[index].lastAttemptedAt = Date()
+                }
+            }
+
+            // Remove successful deletions (in reverse order to preserve indices)
+            for index in indicesToRemove.reversed() {
+                pendingDeletions.remove(at: index)
+            }
+
+            savePendingDeletions()
         }
     }
 }

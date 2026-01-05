@@ -370,3 +370,11 @@ def get_result(filename: str):
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="file not found")
     return FileResponse(path, media_type="image/png")
+
+@app.delete("/results/{filename}")
+def delete_result(filename: str):
+    path = os.path.join(RESULTS_DIR, filename)
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="file not found")
+    os.remove(path)
+    return {"status": "deleted"}

@@ -167,12 +167,26 @@ final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate {
         let url = baseURL.appendingPathComponent("/model/unload")
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        
+
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw NSError(domain: "unload", code: 6, userInfo: [NSLocalizedDescriptionKey: "Model unload failed"])
         }
         return try JSONDecoder().decode([String: String].self, from: data)
+    }
+
+    func deleteResult(imageURL: String, apiEndpoint: String) async throws {
+        guard let baseURL = URL(string: apiEndpoint) else {
+            throw NSError(domain: "api", code: 0, userInfo: [NSLocalizedDescriptionKey: "Invalid API endpoint"])
+        }
+        let url = baseURL.appendingPathComponent(imageURL)
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+
+        let (_, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "delete", code: 7, userInfo: [NSLocalizedDescriptionKey: "Delete failed"])
+        }
     }
 }
 
@@ -631,7 +645,7 @@ struct ContentView: View {
             SettingsView()
         }
         .sheet(isPresented: $showingHistory) {
-            HistoryView()
+            HistoryView(apiClient: api)
         }
         .onAppear {
             // Initialize with settings values if not already set
@@ -836,6 +850,8 @@ struct ContentView: View {
             withAnimation {
                 self.serverStatus = status
             }
+            // On successful health check, retry any pending deletions for this endpoint
+            historyManager.retryPendingDeletions(for: settings.apiEndpoint, using: api)
         } catch {
             // Silently fail - don't show errors for background health checks
             print("Health check failed: \(error)")

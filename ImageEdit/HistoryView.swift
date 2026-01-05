@@ -8,11 +8,15 @@
 import SwiftUI
 
 struct HistoryView: View {
+    let apiClient: APIClient
+
     @StateObject private var historyManager = HistoryManager.shared
     @State private var selectedItem: HistoryItem?
+    @State private var itemToDelete: HistoryItem?
     @State private var showingClearAlert = false
+    @State private var showingDeleteAlert = false
     @Environment(\.dismiss) private var dismiss
-    
+
     let columns = [
         GridItem(.adaptive(minimum: 150), spacing: 16)
     ]
@@ -42,6 +46,10 @@ struct HistoryView: View {
                                 HistoryItemView(item: item)
                                     .onTapGesture {
                                         selectedItem = item
+                                    }
+                                    .onLongPressGesture {
+                                        itemToDelete = item
+                                        showingDeleteAlert = true
                                     }
                             }
                         }
@@ -83,6 +91,19 @@ struct HistoryView: View {
             }
         } message: {
             Text("This will permanently delete all history items. This action cannot be undone.")
+        }
+        .alert("Delete Image", isPresented: $showingDeleteAlert) {
+            Button("Cancel", role: .cancel) {
+                itemToDelete = nil
+            }
+            Button("Delete", role: .destructive) {
+                if let item = itemToDelete {
+                    historyManager.deleteItemWithServerSync(item, using: apiClient)
+                    itemToDelete = nil
+                }
+            }
+        } message: {
+            Text("Delete this image from history?")
         }
     }
 }
