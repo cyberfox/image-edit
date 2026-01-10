@@ -60,13 +60,16 @@ private var hasFirstImage: Bool {
 - ✅ Added inline error messages in UI
 - ⏳ No validation on image count or size (still pending)
 
-**6. Memory Concerns with Image Arrays**
+**6. Memory Concerns with Image Arrays** ✅ FIXED
 ```swift
 @State private var pickedImages: [UIImage?] = [nil, nil, nil]
 @State private var pickedImageDatas: [Data?] = [nil, nil, nil]
 ```
 - Storing both `UIImage` and `Data` duplicates memory
-- Consider keeping only `Data` and converting when needed
+- ✅ Removed `pickedImages` array, keeping only `pickedImageDatas`
+- ✅ Added `pickedImage(at:)` helper to convert Data → UIImage on demand
+- Trades CPU for memory (Data → UIImage conversion on render)
+- Done in commit 7e04738
 
 #### Low Priority
 
@@ -169,7 +172,7 @@ schedule_unload_check()  # Called outside lock
 ### iOS App
 1. [x] Add constants for magic numbers (max images, field names) - ✅ Done 2025-01-21
 2. [x] Add prompt validation before submission - ✅ Done 2025-01-21
-3. [ ] Remove duplicate image storage (keep only Data)
+3. [x] Remove duplicate image storage (keep only Data) - ✅ Done 2025-01-21
 4. [ ] Add `.gitignore` entries for derived data
 
 ### Server
