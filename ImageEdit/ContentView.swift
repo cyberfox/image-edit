@@ -117,6 +117,57 @@ final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate {
         return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }()
 
+    // MARK: - Error Parsing
+
+    /// Parse error response from server and extract meaningful message
+    private func parseServerError(data: Data, statusCode: Int) -> String {
+        // Try to parse as structured error response
+        struct ServerError: Decodable {
+            let error: String?
+            let detail: String?
+            let details: [Detail]?
+
+            struct Detail: Decodable {
+                let field: String?
+                let message: String?
+            }
+        }
+
+        if let serverError = try? JSONDecoder().decode(ServerError.self, from: data) {
+            // Prefer structured details if available
+            if let details = serverError.details, !details.isEmpty {
+                return details.compactMap { $0.message }.joined(separator: "; ")
+            }
+            // Fall back to single error or detail
+            return serverError.error ?? serverError.detail ?? "Request failed with status \(statusCode)"
+        }
+
+        // Fall back to raw string if JSON parsing fails
+        if let rawString = String(data: data, encoding: .utf8), !rawString.isEmpty {
+            return rawString
+        }
+
+        return "Request failed with status \(statusCode)"
+    }
+
+    /// Check response and throw appropriate error with server message
+    private func checkResponse(_ data: Data, _ resp: URLResponse) throws {
+        guard let http = resp as? HTTPURLResponse else {
+            throw NSError(domain: "api", code: 0, userInfo: [NSLocalizedDescriptionKey: "Invalid response"])
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            let serverMessage = parseServerError(data: data, statusCode: http.statusCode)
+            throw NSError(
+                domain: "api",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: serverMessage]
+            )
+        }
+    }
+
+    // MARK: - API Methods
+
     func submitEdit(imageDatas: [Data],
                     prompt: String,
                     steps: Int,
@@ -156,9 +207,7 @@ final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate {
         req.httpBody = body
 
         let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "upload", code: 1, userInfo: [NSLocalizedDescriptionKey: "Upload failed"])
-        }
+        try checkResponse(data, resp)
         return try JSONDecoder().decode(SubmitResponse.self, from: data)
     }
 
@@ -168,9 +217,7 @@ final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate {
         }
         let url = baseURL.appendingPathComponent("/jobs/\(jobId)")
         let (data, resp) = try await session.data(from: url)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "poll", code: 2, userInfo: [NSLocalizedDescriptionKey: "Poll failed"])
-        }
+        try checkResponse(data, resp)
         return try JSONDecoder().decode(JobStatus.self, from: data)
     }
 
@@ -180,27 +227,23 @@ final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate {
         }
         let url = baseURL.appendingPathComponent(relativePath)
         let (data, resp) = try await session.data(from: url)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "download", code: 3, userInfo: [NSLocalizedDescriptionKey: "Download failed"])
-        }
+        try checkResponse(data, resp)
         guard let img = UIImage(data: data) else {
             throw NSError(domain: "download", code: 4, userInfo: [NSLocalizedDescriptionKey: "Bad image"])
         }
         return img
     }
-    
+
     func checkHealth() async throws -> ServerStatus {
         guard let baseURL = Settings.shared.apiURL else {
             throw NSError(domain: "api", code: 0, userInfo: [NSLocalizedDescriptionKey: "Invalid API endpoint"])
         }
         let url = baseURL.appendingPathComponent("/health")
         let (data, resp) = try await session.data(from: url)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "health", code: 5, userInfo: [NSLocalizedDescriptionKey: "Health check failed"])
-        }
+        try checkResponse(data, resp)
         return try JSONDecoder().decode(ServerStatus.self, from: data)
     }
-    
+
     func unloadModel() async throws -> [String: String] {
         guard let baseURL = Settings.shared.apiURL else {
             throw NSError(domain: "api", code: 0, userInfo: [NSLocalizedDescriptionKey: "Invalid API endpoint"])
@@ -210,9 +253,7 @@ final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate {
         req.httpMethod = "POST"
 
         let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "unload", code: 6, userInfo: [NSLocalizedDescriptionKey: "Model unload failed"])
-        }
+        try checkResponse(data, resp)
         return try JSONDecoder().decode([String: String].self, from: data)
     }
 
@@ -224,10 +265,8 @@ final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate {
         var req = URLRequest(url: url)
         req.httpMethod = "DELETE"
 
-        let (_, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "delete", code: 7, userInfo: [NSLocalizedDescriptionKey: "Delete failed"])
-        }
+        let (data, resp) = try await session.data(for: req)
+        try checkResponse(data, resp)
     }
 }
 
