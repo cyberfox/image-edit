@@ -117,6 +117,13 @@ negative_prompt: str = Form(" "),  # Space as default?
 - ✅ Added logging for job start, completion, and failures
 - ✅ iOS parses server error responses for better user feedback
 
+**9. No Job Cancellation** ✅ FIXED
+- Users couldn't cancel running jobs
+- ✅ Added POST /jobs/{job_id}/cancel endpoint
+- ✅ Added cancel button to iOS UI
+- ✅ Added cancel button to web UI
+- ✅ Job status now includes "cancelled" state
+
 #### Medium Priority
 
 **4. No Rate Limiting or Job Queue Protection**
@@ -157,13 +164,16 @@ schedule_unload_check()  # Called outside lock
 |----------|--------|--------|
 | `/edit` | POST | ✅ Good - multipart form for images |
 | `/jobs/{job_id}` | GET | ✅ Returns status + result_url |
+| `/jobs/{job_id}/cancel` | POST | ✅ Cancel running/queued jobs |
 | `/results/{filename}` | GET | ✅ Serves generated images |
+| `/results/{filename}` | DELETE | ✅ Delete support |
 | `/health` | GET | ✅ Useful for monitoring |
 | `/model/unload` | POST | ✅ Manual unload control |
-| `/results/{filename}` | DELETE | ✅ Delete support |
+
+### Completed Features
+- ✅ Job cancellation endpoint
 
 ### Missing Features
-- Job cancellation endpoint
 - List all jobs endpoint
 - Webhook/callback for job completion
 
@@ -201,8 +211,7 @@ Completed items:
 1. Add structured request/response logging
 2. Add job queue protection (timeout, error recovery)
 3. Fix race condition in unload scheduling
-4. Add job cancellation endpoint
-5. Consider adding authentication
+4. Consider adding authentication
 
 ### Both
 - Add logging frameworks (oslog for iOS, structlog for Python)
