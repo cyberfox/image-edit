@@ -268,6 +268,19 @@ final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate {
         let (data, resp) = try await session.data(for: req)
         try checkResponse(data, resp)
     }
+
+    func cancelJob(_ jobId: String) async throws -> [String: String] {
+        guard let baseURL = Settings.shared.apiURL else {
+            throw NSError(domain: "api", code: 0, userInfo: [NSLocalizedDescriptionKey: "Invalid API endpoint"])
+        }
+        let url = baseURL.appendingPathComponent("/jobs/\(jobId)/cancel")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+
+        let (data, resp) = try await session.data(for: req)
+        try checkResponse(data, resp)
+        return try JSONDecoder().decode([String: String].self, from: data)
+    }
 }
 
 fileprivate extension String {
@@ -303,6 +316,7 @@ struct ContentView: View {
     @State private var steps: Double = 0
     @State private var cfg: Double = 0
     @State private var jobId: String?
+    @State private var currentJobId: String?
     @State private var statusText: String = "Ready"
     @State private var progress: Double = 0
     @State private var resultImage: UIImage?
@@ -619,10 +633,29 @@ struct ContentView: View {
                                             .foregroundColor(.secondary)
                                     }
                                 }
-                                
+
                                 ProgressView(value: progress/100.0)
                                     .progressViewStyle(LinearProgressViewStyle(tint: statusColor))
                                     .scaleEffect(x: 1, y: 2, anchor: .center)
+
+                                // Cancel button when generating
+                                if isBusy, let currentJobId = currentJobId {
+                                    Button {
+                                        Task {
+                                            await cancelJob(currentJobId)
+                                        }
+                                    } label: {
+                                        HStack {
+                                            Image(systemName: "xmark.circle")
+                                            Text("Cancel")
+                                        }
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 10)
+                                        .background(Color.red)
+                                        .cornerRadius(12)
+                                    }
+                                }
                             }
                             .padding()
                             .background(Color(UIColor.secondarySystemGroupedBackground))
@@ -876,7 +909,7 @@ struct ContentView: View {
             errorMessage = validationError
             return
         }
-        
+
         // Collect all non-nil image datas
         let imageDatas = pickedImageDatas.compactMap { $0 }
         guard !imageDatas.isEmpty else {
@@ -892,6 +925,7 @@ struct ContentView: View {
             errorMessage = nil
         }
         jobId = nil
+        currentJobId = nil
 
         do {
             let resp = try await api.submitEdit(
@@ -901,6 +935,7 @@ struct ContentView: View {
                 trueCfgScale: cfg
             )
             jobId = resp.jobId
+            currentJobId = resp.jobId
             withAnimation {
                 statusText = "Queued"
             }
@@ -911,6 +946,7 @@ struct ContentView: View {
                 errorMessage = "Submit failed: \(error.localizedDescription)"
                 statusText = "Ready"
                 isBusy = false
+                currentJobId = nil
             }
         }
     }
@@ -933,7 +969,7 @@ struct ContentView: View {
                     }
                     resultAbsoluteURL = absoluteResultURL(path)   // <- keep the URL for share/open
                     resultRelativeURL = path
-                    
+
                     // Save to history
                     historyManager.addItem(
                         prompt: prompt,
@@ -946,13 +982,15 @@ struct ContentView: View {
                 }
                 withAnimation {
                     isBusy = false
+                    currentJobId = nil
                 }
                 return
-            } else if job.status == "failed" {
+            } else if job.status == "failed" || job.status == "cancelled" {
                 withAnimation {
-                    errorMessage = job.error ?? "Job failed"
+                    errorMessage = job.status == "cancelled" ? "Job cancelled" : (job.error ?? "Job failed")
                     statusText = "Ready"
                     isBusy = false
+                    currentJobId = nil
                 }
                 return
             }
@@ -960,7 +998,19 @@ struct ContentView: View {
             try await Task.sleep(nanoseconds: Constants.pollIntervalNanoseconds)
         }
     }
-    
+
+    @MainActor
+    private func cancelJob(_ jobId: String) async {
+        do {
+            _ = try await api.cancelJob(jobId)
+            // The poll loop will pick up the cancelled status and update UI
+        } catch {
+            withAnimation {
+                errorMessage = "Cancel failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
     private func startHealthCheckPolling() {
         // Initial health check
         Task {
