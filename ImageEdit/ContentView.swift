@@ -243,9 +243,22 @@ struct ContentView: View {
 
     // Support for multiple images (1-3)
     @State private var selectedItems: [PhotosPickerItem?] = [nil, nil, nil]
-    @State private var pickedImages: [UIImage?] = [nil, nil, nil]
     @State private var pickedImageDatas: [Data?] = [nil, nil, nil]
     @State private var activeImageCount: Int = 1  // Start with 1 image slot
+    
+    // MARK: - Image Helpers
+    
+    /// Get UIImage from the stored Data at the given index
+    private func imageData(at index: Int) -> Data? {
+        guard index >= 0 && index < pickedImageDatas.count else { return nil }
+        return pickedImageDatas[index]
+    }
+    
+    /// Get UIImage from the stored Data at the given index
+    private func pickedImage(at index: Int) -> UIImage? {
+        guard let data = imageData(at: index) else { return nil }
+        return UIImage(data: data)
+    }
 
     @State private var prompt: String = ""
     @State private var steps: Double = 0
@@ -389,9 +402,9 @@ struct ContentView: View {
                                             }
                                         ), matching: .images, photoLibrary: .shared()) {
                                             HStack {
-                                                Image(systemName: pickedImages[index] == nil ? "photo.badge.plus" : "photo.on.rectangle.angled")
+                                                Image(systemName: pickedImage(at: index) == nil ? "photo.badge.plus" : "photo.on.rectangle.angled")
                                                     .font(.title3)
-                                                Text(pickedImages[index] == nil ? "Select Image \(index + 1)" : "Change Image \(index + 1)")
+                                                Text(pickedImage(at: index) == nil ? "Select Image \(index + 1)" : "Change Image \(index + 1)")
                                                     .fontWeight(.medium)
                                             }
                                             .foregroundColor(.white)
@@ -408,7 +421,7 @@ struct ContentView: View {
                                         }
 
                                         // Image preview
-                                        if let ui = pickedImages[index] {
+                                        if let ui = pickedImage(at: index) {
                                             Image(uiImage: ui)
                                                 .resizable()
                                                 .scaledToFit()
@@ -680,7 +693,7 @@ struct ContentView: View {
             .navigationBarHidden(true)
         }
         .fullScreenCover(isPresented: $showingInputFullScreen) {
-            if let image = pickedImages[0] {
+            if let image = pickedImage(at: 0) {
                 FullScreenImageView(image: image, title: "Input Image", isPresented: $showingInputFullScreen)
             }
         }
@@ -784,14 +797,12 @@ struct ContentView: View {
         withAnimation {
             // Shift images down to fill the gap
             for i in index..<(activeImageCount - 1) {
-                pickedImages[i] = pickedImages[i + 1]
                 pickedImageDatas[i] = pickedImageDatas[i + 1]
                 selectedItems[i] = selectedItems[i + 1]
             }
 
             // Clear the last slot
             let lastIndex = activeImageCount - 1
-            pickedImages[lastIndex] = nil
             pickedImageDatas[lastIndex] = nil
             selectedItems[lastIndex] = nil
 
@@ -806,10 +817,9 @@ struct ContentView: View {
             // Prefer JPEG for size; Photos may deliver HEIC/PNG—convert below
             if let data = try await item.loadTransferable(type: Data.self),
                let ui = UIImage(data: data) {
-                // Re-encode as medium JPEG to keep uploads snappy; adjust as needed
-                let jpeg = ui.jpegData(compressionQuality: 0.9) ?? data
+                // Re-encode as medium JPEG to keep uploads snappy
+                let jpeg = ui.jpegData(compressionQuality: Constants.Compression.quality) ?? data
                 withAnimation {
-                    self.pickedImages[index] = UIImage(data: jpeg)
                     self.pickedImageDatas[index] = jpeg
                 }
             }
