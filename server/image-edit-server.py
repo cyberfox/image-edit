@@ -54,7 +54,7 @@ EXECUTOR = ThreadPoolExecutor(max_workers=1)
 # -----------------------
 class Job(BaseModel):
     id: str
-    status: str            # "queued" | "running" | "succeeded" | "failed"
+    status: str            # "queued" | "running" | "succeeded" | "failed" | "cancelled"
     progress: float = 0.0  # 0..100
     prompt: str
     created_at: str
@@ -63,6 +63,8 @@ class Job(BaseModel):
     steps: int = 50
 
 JOBS: Dict[str, Job] = {}
+CANCELLED_JOBS: set = set()
+CANCELLED_LOCK = threading.Lock()
 JOBS_LOCK = threading.Lock()
 
 # -----------------------
@@ -171,6 +173,11 @@ def _set_job(job_id: str, **updates: Any) -> None:
         for k, v in updates.items():
             setattr(j, k, v)
 
+def _is_job_cancelled(job_id: str) -> bool:
+    """Check if a job has been cancelled."""
+    with CANCELLED_LOCK:
+        return job_id in CANCELLED_JOBS
+
 def _save_pil(img: Image.Image, job_id: str) -> str:
     filename = f"{job_id}.png"
     out_path = os.path.join(RESULTS_DIR, filename)
@@ -181,7 +188,13 @@ import inspect
 
 def _run_edit(job_id, images, prompt, negative_prompt, steps, true_cfg_scale, seed):
     logger.info(f"Starting job {job_id} with {len(images)} image(s), steps={steps}")
-    
+
+    # Check if job was cancelled before starting
+    if _is_job_cancelled(job_id):
+        _set_job(job_id, status="cancelled", progress=0.0)
+        logger.info(f"Job {job_id} was cancelled before starting")
+        return
+
     try:
         _set_job(job_id, status="running", progress=0.0)
 
@@ -200,6 +213,11 @@ def _run_edit(job_id, images, prompt, negative_prompt, steps, true_cfg_scale, se
 
         # progress callback (fires every denoise step)
         def on_step_end(pipe, step, timestep, cb_kwargs):
+            # Check for cancellation on each step
+            if _is_job_cancelled(job_id):
+                logger.info(f"Job {job_id} cancelled during generation")
+                raise Exception("Job cancelled by user")
+
             # step is 0-indexed; convert to percentage based on your requested steps
             pct = (step + 1) / max(steps, 1) * 100.0
             _set_job(job_id, progress=min(100.0, round(pct, 1)))
@@ -473,3 +491,38 @@ def delete_result(filename: str):
         raise HTTPException(status_code=404, detail="file not found")
     os.remove(path)
     return {"status": "deleted"}
+
+class CancelResponse(BaseModel):
+    job_id: str
+    status: str
+    message: str
+
+@app.post("/jobs/{job_id}/cancel", response_model=CancelResponse)
+def cancel_job(job_id: str):
+    """Cancel a running or queued job."""
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="job not found")
+
+        # Can only cancel queued or running jobs
+        if job.status not in ("queued", "running"):
+            return CancelResponse(
+                job_id=job_id,
+                status=job.status,
+                message=f"Job cannot be cancelled (status: {job.status})"
+            )
+
+        # Mark job as cancelled
+        with CANCELLED_LOCK:
+            CANCELLED_JOBS.add(job_id)
+
+        _set_job(job_id, status="cancelled", error="Cancelled by user")
+
+        logger.info(f"Job {job_id} cancellation requested")
+
+        return CancelResponse(
+            job_id=job_id,
+            status="cancelled",
+            message="Job cancellation requested"
+        )
