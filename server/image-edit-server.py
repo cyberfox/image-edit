@@ -1,4 +1,5 @@
 import io
+import logging
 import os
 import uuid
 import threading
@@ -12,10 +13,19 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, validator
 from concurrent.futures import ThreadPoolExecutor
 
 from diffusers import QwenImageEditPlusPipeline
+
+# -----------------------
+# Logging Configuration
+# -----------------------
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
+logger = logging.getLogger(__name__)
 
 # -----------------------
 # Config
@@ -58,6 +68,7 @@ def load_model():
     print(f"Loading model... (timeout set to {MODEL_TIMEOUT_MINUTES} minutes)")
     PIPELINE = QwenImageEditPlusPipeline.from_pretrained(
         "Qwen/Qwen-Image-Edit-2511",
+#        "models",
         torch_dtype=torch.bfloat16,
         device_map="balanced",     # or "auto", "balanced_low_0"
         # max_memory={0: "20GiB", 1: "20GiB"},  # uncomment/tune if needed
@@ -159,6 +170,8 @@ def _save_pil(img: Image.Image, job_id: str) -> str:
 import inspect
 
 def _run_edit(job_id, images, prompt, negative_prompt, steps, true_cfg_scale, seed):
+    logger.info(f"Starting job {job_id} with {len(images)} image(s), steps={steps}")
+    
     try:
         _set_job(job_id, status="running", progress=0.0)
 
@@ -206,66 +219,30 @@ def _run_edit(job_id, images, prompt, negative_prompt, steps, true_cfg_scale, se
         img = out.images[0]
         path = _save_pil(img, job_id)
         _set_job(job_id, status="succeeded", result_path=path, progress=100.0)
+        logger.info(f"Job {job_id} completed successfully")
 
     except Exception as e:
-        _set_job(job_id, status="failed", error=str(e))
-
-def old_run_edit(
-    job_id: str,
-    image: Image.Image,
-    prompt: str,
-    negative_prompt: str,
-    steps: int,
-    true_cfg_scale: float,
-    seed: Optional[int],
-):
-    try:
-        _set_job(job_id, status="running", progress=0.0)
-
-        gen = torch.manual_seed(seed) if seed is not None else torch.Generator()
-
-        # progress callback
-        def cb(step: int, timestep: int, _latents):
-            # step starts at 0; convert to percentage
-            pct = (step + 1) / max(steps, 1) * 100.0
-            _set_job(job_id, progress=min(100.0, pct))
-
-        out = PIPELINE(
-            image=image.convert("RGB"),
-            prompt=prompt,
-            negative_prompt=negative_prompt,
-            num_inference_steps=steps,
-            true_cfg_scale=true_cfg_scale,
-            generator=gen,
-            callback_on_step_end=lambda step, timestep, kwargs: _set_job(job_id, progress=(step+1)/steps*100),
-            callback_on_step_end_tensor_inputs=["latents"],  # typical requirement
-        )
-
-        img = out.images[0]
-        path = _save_pil(img, job_id)
-        _set_job(job_id, status="succeeded", result_path=path, progress=100.0)
-
-    except Exception as e:
+        logger.error(f"Job {job_id} failed: {str(e)}")
         _set_job(job_id, status="failed", error=str(e))
 
 # -----------------------
 # Routes
 # -----------------------
-@app.get("/health")
+@app.get("/health", response_model=HealthResponse)
 def health():
     with PIPELINE_LOCK:
         model_loaded = PIPELINE is not None
         time_since_last_request = time.time() - LAST_REQUEST_TIME
         minutes_since_last_request = time_since_last_request / 60
     
-    return {
-        "ok": True,
-        "model": "Qwen/Qwen-Image-Edit-2509",
-        "model_loaded": model_loaded,
-        "timeout_minutes": MODEL_TIMEOUT_MINUTES,
-        "minutes_since_last_request": round(minutes_since_last_request, 2),
-        "minutes_until_unload": round(max(0, MODEL_TIMEOUT_MINUTES - minutes_since_last_request), 2) if model_loaded else None
-    }
+    return HealthResponse(
+        ok=True,
+        model="Qwen/Qwen-Image-Edit-2511",
+        model_loaded=model_loaded,
+        timeout_minutes=MODEL_TIMEOUT_MINUTES,
+        minutes_since_last_request=round(minutes_since_last_request, 2),
+        minutes_until_unload=round(max(0, MODEL_TIMEOUT_MINUTES - minutes_since_last_request), 2) if model_loaded else None
+    )
 
 @app.post("/model/unload")
 def manual_unload():
@@ -279,6 +256,26 @@ def manual_unload():
 class SubmitResponse(BaseModel):
     job_id: str
     status: str
+
+
+class JobStatusResponse(BaseModel):
+    id: str
+    status: str
+    progress: float
+    prompt: str
+    result_url: Optional[str] = None
+    error: Optional[str] = None
+    created_at: str
+    steps: int
+
+
+class HealthResponse(BaseModel):
+    ok: bool
+    model: str
+    model_loaded: bool
+    timeout_minutes: float
+    minutes_since_last_request: float
+    minutes_until_unload: Optional[float] = None
 
 @app.post("/edit", response_model=SubmitResponse)
 async def submit_edit(
@@ -345,7 +342,7 @@ async def submit_edit(
 
     return SubmitResponse(job_id=job_id, status="queued")
 
-@app.get("/jobs/{job_id}")
+@app.get("/jobs/{job_id}", response_model=JobStatusResponse)
 def get_job(job_id: str):
     global LAST_REQUEST_TIME
 
@@ -357,12 +354,23 @@ def get_job(job_id: str):
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="job not found")
-        # Don't leak internal paths in public schema; include a public URL if done.
-        payload = job.dict()
+        
+        # Don't leak internal paths; include a public URL if done
+        result_url = None
         if job.result_path and os.path.exists(job.result_path):
             filename = os.path.basename(job.result_path)
-            payload["result_url"] = f"/results/{filename}"
-        return JSONResponse(payload)
+            result_url = f"/results/{filename}"
+        
+        return JobStatusResponse(
+            id=job.id,
+            status=job.status,
+            progress=job.progress,
+            prompt=job.prompt,
+            result_url=result_url,
+            error=job.error,
+            created_at=job.created_at,
+            steps=job.steps
+        )
 
 @app.get("/results/{filename}")
 def get_result(filename: str):

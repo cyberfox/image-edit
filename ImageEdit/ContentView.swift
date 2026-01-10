@@ -9,6 +9,50 @@ import SwiftUI
 import PhotosUI
 import Photos   // for saving to Photos
 
+// MARK: - Constants
+private enum Constants {
+    /// Field names for multipart form data
+    enum FormFields {
+        static let prompt = "prompt"
+        static let numInferenceSteps = "num_inference_steps"
+        static let trueCfgScale = "true_cfg_scale"
+        static let seed = "seed"
+        static let negativePrompt = "negative_prompt"
+    }
+    
+    /// Image file field names (max 3 images: 1 required + 2 optional)
+    enum ImageFields {
+        static let primary = "file"
+        static let secondary = "file2"
+        static let tertiary = "file3"
+        
+        static var all: [String] {
+            [primary, secondary, tertiary]
+        }
+    }
+    
+    /// Image compression settings
+    enum Compression {
+        static let quality: CGFloat = 0.9
+        static let maxThumbnailSize: CGFloat = 200
+    }
+    
+    /// Polling interval for job status (in nanoseconds)
+    static let pollIntervalNanoseconds: UInt64 = 3_000_000_000  // 3 seconds
+    
+    /// Minimum values for generation settings
+    enum MinValues {
+        static let steps: Double = 10
+        static let cfgScale: Double = 1.0
+    }
+    
+    /// Maximum values for generation settings
+    enum MaxValues {
+        static let steps: Double = 75
+        static let cfgScale: Double = 8.0
+    }
+}
+
 // Build an absolute URL from Settings API URL + relative result_url
 func absoluteResultURL(_ relative: String) -> URL? {
     Settings.shared.apiURL?.appendingPathComponent(relative)
@@ -94,16 +138,13 @@ final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate {
             body.append("\(value)\r\n".data())
         }
         // fields expected by your FastAPI server
-        addField("prompt", prompt)
-        addField("num_inference_steps", String(steps))
-        addField("true_cfg_scale", String(trueCfgScale))
-        if let seed { addField("seed", String(seed)) }
+        addField(Constants.FormFields.prompt, prompt)
+        addField(Constants.FormFields.numInferenceSteps, String(steps))
+        addField(Constants.FormFields.trueCfgScale, String(trueCfgScale))
+        if let seed { addField(Constants.FormFields.seed, String(seed)) }
 
-        // Add up to 3 image files
-        let fileNames = ["file", "file2", "file3"]
-        for (index, imageData) in imageDatas.enumerated() {
-            guard index < 3 else { break }  // Max 3 images
-            let fieldName = fileNames[index]
+        // Add images using zip - automatically stops at the shorter collection
+        for (index, (imageData, fieldName)) in zip(imageDatas, Constants.ImageFields.all).enumerated() {
             body.append("--\(boundary)\r\n".data())
             body.append("Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"image\(index + 1).jpg\"\r\n".data())
             body.append("Content-Type: image/jpeg\r\n\r\n".data())
@@ -428,6 +469,13 @@ struct ContentView: View {
                                 .background(Color(UIColor.tertiarySystemGroupedBackground))
                                 .cornerRadius(12)
                                 .lineLimit(3...6)
+                            
+                            // Validation message
+                            if let error = promptValidationError {
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundColor(.red)
+                            }
                         }
                         .padding()
                         .background(Color(UIColor.secondarySystemGroupedBackground))
@@ -492,15 +540,15 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity)
                             .background(
                                 LinearGradient(
-                                    colors: (hasFirstImage && !isBusy) ? [Color.purple, Color.blue] : [Color.gray, Color.gray.opacity(0.8)],
+                                    colors: (canSubmit && !isBusy) ? [Color.purple, Color.blue] : [Color.gray, Color.gray.opacity(0.8)],
                                     startPoint: .leading,
                                     endPoint: .trailing
                                 )
                             )
                             .cornerRadius(16)
-                            .shadow(color: (hasFirstImage && !isBusy) ? Color.blue.opacity(0.3) : Color.clear, radius: 10, x: 0, y: 5)
+                            .shadow(color: (canSubmit && !isBusy) ? Color.blue.opacity(0.3) : Color.clear, radius: 10, x: 0, y: 5)
                         }
-                        .disabled(!hasFirstImage || isBusy)
+                        .disabled(!canSubmit || isBusy)
                         .padding(.horizontal)
                         
                         // Status Card
@@ -697,9 +745,35 @@ struct ContentView: View {
         }
     }
 
-    // Computed property to check if first image is present
+    // MARK: - Validation
+    
+    /// Minimum prompt length required for submission
+    private static let minPromptLength = 3
+    
+    /// Validates that the prompt meets minimum requirements
+    private var isPromptValid: Bool {
+        prompt.trimmingCharacters(in: .whitespacesAndNewlines).count >= Self.minPromptLength
+    }
+    
+    /// Validation error message, or nil if valid
+    private var promptValidationError: String? {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return "Please enter a prompt"
+        } else if trimmed.count < Self.minPromptLength {
+            return "Prompt is too short (minimum \(Self.minPromptLength) characters)"
+        }
+        return nil
+    }
+    
+    /// Computed property to check if first image is present
     private var hasFirstImage: Bool {
         pickedImageDatas[0] != nil
+    }
+    
+    /// Whether the form is ready to submit
+    private var canSubmit: Bool {
+        hasFirstImage && isPromptValid
     }
 
     // MARK: - Actions
@@ -727,7 +801,7 @@ struct ContentView: View {
     }
 
     private func loadPhoto(_ item: PhotosPickerItem?, at index: Int) async {
-        guard let item, index >= 0, index < 3 else { return }
+        guard let item, index >= 0, index < Constants.ImageFields.all.count else { return }
         do {
             // Prefer JPEG for size; Photos may deliver HEIC/PNG—convert below
             if let data = try await item.loadTransferable(type: Data.self),
@@ -748,9 +822,18 @@ struct ContentView: View {
 
     @MainActor
     private func submit() async {
+        // Validate inputs
+        if let validationError = promptValidationError {
+            errorMessage = validationError
+            return
+        }
+        
         // Collect all non-nil image datas
         let imageDatas = pickedImageDatas.compactMap { $0 }
-        guard !imageDatas.isEmpty else { return }
+        guard !imageDatas.isEmpty else {
+            errorMessage = "Please select at least one image"
+            return
+        }
 
         withAnimation {
             isBusy = true
@@ -825,7 +908,7 @@ struct ContentView: View {
                 return
             }
 
-            try await Task.sleep(nanoseconds: 3_000_000_000) // 3s
+            try await Task.sleep(nanoseconds: Constants.pollIntervalNanoseconds)
         }
     }
     

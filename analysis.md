@@ -1,0 +1,201 @@
+# Code Analysis: ImageEdit iOS App & Server
+
+## iOS App Review
+
+### Overall Assessment: Good with Room for Improvement
+
+### Strengths
+- Uses modern SwiftUI patterns (`@StateObject`, `@ObservedObject`, `async/await`)
+- Good separation of concerns between API logic, state, and UI
+- Polished UX with gradients, progress indicators, and animations
+- Proper error handling with user-facing messages
+- Uses `@AppStorage` for settings and file-based JSON for history persistence
+
+### Issues by Priority
+
+#### High Priority
+
+**1. Massive View Controller in `ContentView.swift`** (882 lines)
+- Contains DTOs, API client methods, UI state, business logic, and helpers all in one file
+- Should be split into:
+  - `Models/DTOs.swift` - DTOs only
+  - `Services/APIClient.swift` - API logic
+  - `ViewModels/EditorViewModel.swift` - Business logic
+  - `Views/ContentView.swift` - UI only
+
+**2. API Client Design Issues**
+```swift
+final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate
+```
+- Unnecessary `NSObject` inheritance (only needed for delegate, rarely used)
+- Mixes ObservableObject + API logic + URLSession delegate
+- No protocol abstraction (hard to test or swap implementations)
+- **Fix:** Create `APIClientProtocol` and inject the client
+
+**3. Global State Inconsistency**
+- `Settings.shared` and `HistoryManager.shared` are fine as singletons
+- But `APIClient` is created inline: `@StateObject private var api = APIClient()`
+- Should be injected via `.environmentObject()` for testability
+
+#### Medium Priority
+
+**4. Hardcoded Magic Numbers**
+```swift
+addField("num_inference_steps", String(steps))
+addField("true_cfg_scale", String(trueCfgScale))
+let fileNames = ["file", "file2", "file3"]
+guard index < 3 else { break }  // Max 3 images
+```
+- Should be constants or configuration values
+
+**5. Missing Input Validation**
+```swift
+private var hasFirstImage: Bool {
+    pickedImageDatas[0] != nil
+}
+```
+- No validation that prompt is non-empty before submission
+- No validation on image count or size
+
+**6. Memory Concerns with Image Arrays**
+```swift
+@State private var pickedImages: [UIImage?] = [nil, nil, nil]
+@State private var pickedImageDatas: [Data?] = [nil, nil, nil]
+```
+- Storing both `UIImage` and `Data` duplicates memory
+- Consider keeping only `Data` and converting when needed
+
+#### Low Priority
+
+**7. Threading scattered** - `saveImageToPhotos` defined globally instead of in a service
+
+**8. No unit tests** - Missing test coverage
+
+---
+
+## Server Review
+
+### Overall Assessment: Solid with Some Issues
+
+### Strengths
+- Clean separation between routes, model management, and job state
+- Thread safety with locks for shared state (`JOBS_LOCK`, `PIPELINE_LOCK`)
+- Smart timeout-based model auto-unload to save GPU memory
+- Progress callbacks for real-time progress reporting
+- CORS support configured for web app access
+
+### Issues by Priority
+
+#### High Priority
+
+**1. Dead Code**
+```python
+def old_run_edit(...):  # Never called
+```
+- Should be removed entirely
+
+**2. No Request Validation**
+```python
+prompt: str = Form(...),
+negative_prompt: str = Form(" "),  # Space as default?
+```
+- No max length on prompt (could be abused)
+- No image size limits
+- **Fix:** Add Pydantic validation models
+
+**3. Inconsistent Error Handling**
+- `/edit` endpoint raises `HTTPException` for invalid images
+- `_run_edit` catches exceptions silently, only setting job status
+- No logging of failures
+
+#### Medium Priority
+
+**4. No Rate Limiting or Job Queue Protection**
+```python
+EXECUTOR = ThreadPoolExecutor(max_workers=1)
+```
+- Only 1 concurrent job
+- If a job hangs, everything blocks
+- Missing: job timeout, better error recovery
+
+**5. Inconsistent Response Formats**
+- `/edit` returns `SubmitResponse` Pydantic model
+- `/jobs/{job_id}` returns raw dict with conditional `result_url`
+- **Fix:** Use consistent Pydantic models
+
+**6. Race Condition in Unload Scheduling**
+```python
+schedule_unload_check()  # Called outside lock
+```
+- Called outside the lock, could cause issues if called rapidly
+
+#### Low Priority
+
+**7. No Authentication** - API is wide open (`allow_origins=["*"]`)
+
+**8. Missing Endpoints**
+- No job cancellation endpoint
+- No list all jobs endpoint
+- No webhook/callback support
+
+---
+
+## API Design Assessment
+
+| Endpoint | Method | Status |
+|----------|--------|--------|
+| `/edit` | POST | ✅ Good - multipart form for images |
+| `/jobs/{job_id}` | GET | ✅ Returns status + result_url |
+| `/results/{filename}` | GET | ✅ Serves generated images |
+| `/health` | GET | ✅ Useful for monitoring |
+| `/model/unload` | POST | ✅ Manual unload control |
+| `/results/{filename}` | DELETE | ✅ Delete support |
+
+### Missing Features
+- Job cancellation endpoint
+- List all jobs endpoint
+- Webhook/callback for job completion
+
+---
+
+## Quick Wins (Easy Low-Hanging Fruit)
+
+### iOS App
+1. [ ] Add constants for magic numbers (max images, field names)
+2. [ ] Add prompt validation before submission
+3. [ ] Remove duplicate image storage (keep only Data)
+4. [ ] Add `.gitignore` entries for derived data
+
+### Server
+1. [ ] Remove `old_run_edit` function
+2. [ ] Add request validation with Pydantic
+3. [ ] Add logging for errors
+4. [ ] Use consistent response models
+
+### Both
+1. [ ] Add `.gitignore` for build artifacts
+2. [ ] Add basic logging configuration
+3. [ ] Add README documentation
+
+---
+
+## Recommendations Summary
+
+### iOS App Priority
+1. Split `ContentView.swift` into multiple files
+2. Refactor `APIClient` to use a protocol
+3. Add input validation before submission
+4. Remove duplicate image storage
+5. Add unit tests
+
+### Server Priority
+1. Remove dead code
+2. Add request validation (max prompt length, image size limits)
+3. Add job cancellation endpoint
+4. Add request logging
+5. Consider adding authentication
+
+### Both
+- Add logging frameworks (oslog for iOS, structlog for Python)
+- Add crash reporting
+- Document API with OpenAPI/Swagger
