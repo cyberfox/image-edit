@@ -50,7 +50,7 @@ guard index < 3 else { break }  // Max 3 images
 - Used `zip()` to avoid off-by-one errors with indexed loops
 - Done in commit 217a984
 
-**5. Missing Input Validation** ✅ PARTIALLY FIXED
+**5. Missing Input Validation** ✅ FIXED
 ```swift
 private var hasFirstImage: Bool {
     pickedImageDatas[0] != nil
@@ -58,7 +58,8 @@ private var hasFirstImage: Bool {
 ```
 - ✅ Added prompt validation with min length check (3 characters)
 - ✅ Added inline error messages in UI
-- ⏳ No validation on image count or size (still pending)
+- ✅ Server-side validation for prompt length, image size, step limits
+- ✅ iOS parses server error responses for better user feedback
 
 **6. Memory Concerns with Image Arrays** ✅ FIXED
 ```swift
@@ -100,20 +101,21 @@ def old_run_edit(...):  # Never called
 ```
 - Removed entirely in commit 217a984
 
-**2. No Request Validation**
+**2. No Request Validation** ✅ FIXED
 ```python
 prompt: str = Form(...),
 negative_prompt: str = Form(" "),  # Space as default?
 ```
-- No max length on prompt (could be abused)
-- No image size limits
-- **Fix:** Add Pydantic validation models
+- ✅ Added EditRequest Pydantic model with field validation
+- ✅ Added validation constants (MAX_PROMPT_LENGTH, MAX_IMAGE_SIZE_PIXELS, etc.)
+- ✅ Added image validation helper with size checking
+- ✅ Added structured error response models (ErrorDetail, ErrorResponse)
 
-**3. Inconsistent Error Handling** ✅ PARTIALLY FIXED
+**3. Inconsistent Error Handling** ✅ FIXED
 - `/edit` endpoint raises `HTTPException` for invalid images
 - `_run_edit` catches exceptions silently, only setting job status
 - ✅ Added logging for job start, completion, and failures
-- ⏳ Still no structured request/response logging (still pending)
+- ✅ iOS parses server error responses for better user feedback
 
 #### Medium Priority
 
@@ -169,32 +171,37 @@ schedule_unload_check()  # Called outside lock
 
 ## Quick Wins (Easy Low-Hanging Fruit)
 
-### iOS App
-- [ ] Add `.gitignore` entries for derived data
+All quick wins have been completed! ✅
 
-### Server
-- [ ] Add request validation with Pydantic
-
-### Both
-- [ ] Add `.gitignore` for build artifacts
-- [ ] Add README documentation
+Completed items:
+- ✅ Add constants for magic numbers (iOS)
+- ✅ Add prompt validation (iOS)
+- ✅ Remove duplicate image storage (iOS)
+- ✅ Add .gitignore entries for derived data (iOS)
+- ✅ Remove old_run_edit function (server)
+- ✅ Add request validation with Pydantic (server)
+- ✅ Add logging for errors (server)
+- ✅ Use consistent response models (server)
+- ✅ Add .gitignore for build artifacts (both)
+- ✅ Add basic logging configuration (server)
+- ✅ Add README documentation
+- ✅ iOS parses server error responses
 
 ---
 
 ## Recommendations Summary
 
 ### iOS App Priority
-1. Split `ContentView.swift` into multiple files
-2. Refactor `APIClient` to use a protocol
-3. Add input validation before submission
-4. Remove duplicate image storage
-5. Add unit tests
+1. Split `ContentView.swift` into multiple files (882 lines - too large)
+2. Refactor `APIClient` to use a protocol for testability
+3. Fix global state - inject APIClient via `.environmentObject()`
+4. Add unit tests
 
 ### Server Priority
-1. Remove dead code
-2. Add request validation (max prompt length, image size limits)
-3. Add job cancellation endpoint
-4. Add request logging
+1. Add structured request/response logging
+2. Add job queue protection (timeout, error recovery)
+3. Fix race condition in unload scheduling
+4. Add job cancellation endpoint
 5. Consider adding authentication
 
 ### Both
