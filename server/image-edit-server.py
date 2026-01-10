@@ -13,7 +13,7 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field, validator, field_validator
 from concurrent.futures import ThreadPoolExecutor
 
 from diffusers import QwenImageEditPlusPipeline
@@ -35,6 +35,16 @@ os.makedirs(RESULTS_DIR, exist_ok=True)
 
 # Model timeout configuration (in minutes)
 MODEL_TIMEOUT_MINUTES = float(os.environ.get("MODEL_TIMEOUT_MINUTES", "60"))
+
+# Validation limits
+MAX_PROMPT_LENGTH = 2000
+MAX_NEGATIVE_PROMPT_LENGTH = 1000
+MAX_IMAGE_SIZE_PIXELS = 2048  # Max dimension (width or height)
+MAX_IMAGES = 3
+MAX_STEPS = 100
+MIN_STEPS = 1
+MAX_SEED = 2**31 - 1
+MIN_SEED = 0
 
 # Limit concurrent jobs; start with 1 to avoid OOM, raise to 2 if GPUs can handle it.
 EXECUTOR = ThreadPoolExecutor(max_workers=1)
@@ -253,6 +263,16 @@ def manual_unload():
         else:
             return {"status": "Model was not loaded"}
 
+class ErrorDetail(BaseModel):
+    field: Optional[str] = None
+    message: str
+
+
+class ErrorResponse(BaseModel):
+    error: str
+    details: Optional[list[ErrorDetail]] = None
+
+
 class SubmitResponse(BaseModel):
     job_id: str
     status: str
@@ -277,6 +297,47 @@ class HealthResponse(BaseModel):
     minutes_since_last_request: float
     minutes_until_unload: Optional[float] = None
 
+
+class EditRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=MAX_PROMPT_LENGTH)
+    negative_prompt: str = Field(default=" ", max_length=MAX_NEGATIVE_PROMPT_LENGTH)
+    num_inference_steps: int = Field(default=50, ge=MIN_STEPS, le=MAX_STEPS)
+    true_cfg_scale: float = Field(default=4.0, ge=1.0, le=20.0)
+    seed: Optional[int] = Field(None, ge=MIN_SEED, le=MAX_SEED)
+
+    @field_validator("prompt")
+    @classmethod
+    def prompt_not_empty(cls, v):
+        if not v or not v.strip():
+            raise ValueError("prompt cannot be empty")
+        return v.strip()
+
+def _validate_image(data: bytes, field_name: str) -> Image.Image:
+    """Validate and load an image, checking for corruption and size limits."""
+    try:
+        image = Image.open(io.BytesIO(data))
+        # Verify the image is valid by loading it
+        image.load()
+        
+        # Check image dimensions
+        width, height = image.size
+        if width > MAX_IMAGE_SIZE_PIXELS or height > MAX_IMAGE_SIZE_PIXELS:
+            raise ValueError(
+                f"Image {field_name} exceeds maximum dimension of {MAX_IMAGE_SIZE_PIXELS} pixels "
+                f"(got {width}x{height})"
+            )
+        
+        # Convert to RGB if necessary
+        if image.mode in ("RGBA", "P", "L"):
+            image = image.convert("RGB")
+        
+        return image
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError(f"Invalid image {field_name}: file is corrupted or not a valid image")
+
+
 @app.post("/edit", response_model=SubmitResponse)
 async def submit_edit(
     file: UploadFile = File(..., description="Input image (required)"),
@@ -288,42 +349,68 @@ async def submit_edit(
     true_cfg_scale: float = Form(4.0),
     seed: Optional[int] = Form(None),
 ):
+    # Validate form parameters using Pydantic model
+    try:
+        request = EditRequest(
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            num_inference_steps=num_inference_steps,
+            true_cfg_scale=true_cfg_scale,
+            seed=seed,
+        )
+    except ValueError as e:
+        logger.warning(f"Validation error: {e}")
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "Validation failed", "details": [{"field": None, "message": str(e)}]}
+        )
+
     # Read images into PIL - build a list
     images = []
 
     # First image is required
     data = await file.read()
     try:
-        image = Image.open(io.BytesIO(data)).convert("RGB")
+        image = _validate_image(data, "file")
         images.append(image)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception:
-        raise HTTPException(status_code=400, detail="Invalid image")
+        raise HTTPException(status_code=400, detail="Invalid first image: file is corrupted or not a valid image")
 
     # Second image is optional
     if file2:
         data2 = await file2.read()
         try:
-            image2 = Image.open(io.BytesIO(data2)).convert("RGB")
+            image2 = _validate_image(data2, "file2")
             images.append(image2)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         except Exception:
-            raise HTTPException(status_code=400, detail="Invalid second image")
+            raise HTTPException(status_code=400, detail="Invalid second image: file is corrupted or not a valid image")
 
     # Third image is optional
     if file3:
         data3 = await file3.read()
         try:
-            image3 = Image.open(io.BytesIO(data3)).convert("RGB")
+            image3 = _validate_image(data3, "file3")
             images.append(image3)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         except Exception:
-            raise HTTPException(status_code=400, detail="Invalid third image")
+            raise HTTPException(status_code=400, detail="Invalid third image: file is corrupted or not a valid image")
+
+    # Validate image count
+    if len(images) > MAX_IMAGES:
+        raise HTTPException(status_code=400, detail=f"Maximum {MAX_IMAGES} images allowed")
 
     job_id = uuid.uuid4().hex
     job = Job(
         id=job_id,
         status="queued",
-        prompt=prompt,
+        prompt=request.prompt,
         created_at=datetime.utcnow().isoformat(),
-        steps=num_inference_steps,
+        steps=request.num_inference_steps,
     )
     with JOBS_LOCK:
         JOBS[job_id] = job
@@ -333,11 +420,11 @@ async def submit_edit(
         _run_edit,
         job_id,
         images,
-        prompt,
-        negative_prompt,
-        num_inference_steps,
-        true_cfg_scale,
-        seed,
+        request.prompt,
+        request.negative_prompt,
+        request.num_inference_steps,
+        request.true_cfg_scale,
+        request.seed,
     )
 
     return SubmitResponse(job_id=job_id, status="queued")
