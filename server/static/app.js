@@ -33,6 +33,7 @@ const errorMessage = document.getElementById('errorMessage');
 const errorText = document.getElementById('errorText');
 const serverStatus = document.getElementById('serverStatus');
 const unloadBtn = document.getElementById('unloadBtn');
+const cancelBtn = document.getElementById('cancelBtn');
 const spinner = document.querySelector('.spinner');
 const sparkleIcon = document.querySelector('.sparkle-icon');
 
@@ -42,6 +43,7 @@ cfgSlider.addEventListener('input', updateCfgValue);
 generateBtn.addEventListener('click', generateImage);
 newBtn.addEventListener('click', resetForNewEdit);
 unloadBtn.addEventListener('click', unloadModel);
+cancelBtn.addEventListener('click', cancelJob);
 addImageBtn.addEventListener('click', addImageSlot);
 
 // Initialize
@@ -283,15 +285,18 @@ async function generateImage() {
 
 function startPolling() {
     if (pollInterval) clearInterval(pollInterval);
-    
+
+    // Show cancel button when generating
+    cancelBtn.classList.remove('hidden');
+
     pollInterval = setInterval(async () => {
         try {
             const response = await fetch(`${API_BASE}/jobs/${currentJobId}`);
             if (!response.ok) throw new Error('Failed to fetch job status');
-            
+
             const job = await response.json();
             updateProgress(job.progress);
-            
+
             switch (job.status) {
                 case 'queued':
                     updateStatus('Queued', '⏳');
@@ -302,6 +307,7 @@ function startPolling() {
                 case 'succeeded':
                     updateStatus('Completed', '✅');
                     clearInterval(pollInterval);
+                    cancelBtn.classList.add('hidden');
                     await displayResult(job.result_url);
                     setGenerating(false);
                     setTimeout(() => progressCard.classList.add('hidden'), 2000);
@@ -309,12 +315,21 @@ function startPolling() {
                 case 'failed':
                     updateStatus('Failed', '❌');
                     clearInterval(pollInterval);
+                    cancelBtn.classList.add('hidden');
                     showError(job.error || 'Job failed');
+                    setGenerating(false);
+                    break;
+                case 'cancelled':
+                    updateStatus('Cancelled', '🚫');
+                    clearInterval(pollInterval);
+                    cancelBtn.classList.add('hidden');
+                    showError('Job was cancelled');
                     setGenerating(false);
                     break;
             }
         } catch (error) {
             clearInterval(pollInterval);
+            cancelBtn.classList.add('hidden');
             showError('Failed to poll job status');
             setGenerating(false);
         }
@@ -439,6 +454,27 @@ async function unloadModel() {
         }
     } catch (error) {
         showError('Failed to unload model');
+    }
+}
+
+async function cancelJob() {
+    if (!currentJobId) return;
+
+    try {
+        const response = await fetch(`${API_BASE}/jobs/${currentJobId}/cancel`, {
+            method: 'POST'
+        });
+
+        if (!response.ok) {
+            throw new Error('Failed to cancel job');
+        }
+
+        // The poll loop will pick up the cancelled status
+        cancelBtn.disabled = true;
+        cancelBtn.innerHTML = 'Cancelling...';
+    } catch (error) {
+        showError('Failed to cancel job: ' + error.message);
+        cancelBtn.classList.add('hidden');
     }
 }
 

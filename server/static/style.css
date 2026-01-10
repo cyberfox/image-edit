@@ -432,6 +432,30 @@ input[type="range"]:disabled {
     border-radius: 4px;
 }
 
+/* Cancel Button */
+.cancel-btn {
+    width: 100%;
+    margin-top: 12px;
+    padding: 10px;
+    background: white;
+    border: 2px solid #ff5252;
+    border-radius: 10px;
+    color: #ff5252;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: all 0.2s;
+}
+
+.cancel-btn:hover {
+    background: #ff5252;
+    color: white;
+}
+
 /* Result Card */
 .result-header {
     margin-bottom: 16px;
