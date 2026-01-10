@@ -39,23 +39,26 @@ final class APIClient: NSObject, ObservableObject, URLSessionTaskDelegate
 
 #### Medium Priority
 
-**4. Hardcoded Magic Numbers**
+**4. Hardcoded Magic Numbers** ✅ FIXED
 ```swift
 addField("num_inference_steps", String(steps))
 addField("true_cfg_scale", String(trueCfgScale))
 let fileNames = ["file", "file2", "file3"]
 guard index < 3 else { break }  // Max 3 images
 ```
-- Should be constants or configuration values
+- Added `Constants` enum with `FormFields`, `ImageFields`, `Compression`, etc.
+- Used `zip()` to avoid off-by-one errors with indexed loops
+- Done in commit 217a984
 
-**5. Missing Input Validation**
+**5. Missing Input Validation** ✅ PARTIALLY FIXED
 ```swift
 private var hasFirstImage: Bool {
     pickedImageDatas[0] != nil
 }
 ```
-- No validation that prompt is non-empty before submission
-- No validation on image count or size
+- ✅ Added prompt validation with min length check (3 characters)
+- ✅ Added inline error messages in UI
+- ⏳ No validation on image count or size (still pending)
 
 **6. Memory Concerns with Image Arrays**
 ```swift
@@ -88,11 +91,11 @@ private var hasFirstImage: Bool {
 
 #### High Priority
 
-**1. Dead Code**
+**1. Dead Code** ✅ FIXED
 ```python
 def old_run_edit(...):  # Never called
 ```
-- Should be removed entirely
+- Removed entirely in commit 217a984
 
 **2. No Request Validation**
 ```python
@@ -103,10 +106,11 @@ negative_prompt: str = Form(" "),  # Space as default?
 - No image size limits
 - **Fix:** Add Pydantic validation models
 
-**3. Inconsistent Error Handling**
+**3. Inconsistent Error Handling** ✅ PARTIALLY FIXED
 - `/edit` endpoint raises `HTTPException` for invalid images
 - `_run_edit` catches exceptions silently, only setting job status
-- No logging of failures
+- ✅ Added logging for job start, completion, and failures
+- ⏳ Still no structured request/response logging (still pending)
 
 #### Medium Priority
 
@@ -118,10 +122,12 @@ EXECUTOR = ThreadPoolExecutor(max_workers=1)
 - If a job hangs, everything blocks
 - Missing: job timeout, better error recovery
 
-**5. Inconsistent Response Formats**
+**5. Inconsistent Response Formats** ✅ FIXED
 - `/edit` returns `SubmitResponse` Pydantic model
 - `/jobs/{job_id}` returns raw dict with conditional `result_url`
-- **Fix:** Use consistent Pydantic models
+- ✅ Added `JobStatusResponse` Pydantic model for consistent responses
+- ✅ Added `HealthResponse` Pydantic model for health endpoint
+- Done in commit 217a984
 
 **6. Race Condition in Unload Scheduling**
 ```python
@@ -161,20 +167,20 @@ schedule_unload_check()  # Called outside lock
 ## Quick Wins (Easy Low-Hanging Fruit)
 
 ### iOS App
-1. [ ] Add constants for magic numbers (max images, field names)
-2. [ ] Add prompt validation before submission
+1. [x] Add constants for magic numbers (max images, field names) - ✅ Done 2025-01-21
+2. [x] Add prompt validation before submission - ✅ Done 2025-01-21
 3. [ ] Remove duplicate image storage (keep only Data)
 4. [ ] Add `.gitignore` entries for derived data
 
 ### Server
-1. [ ] Remove `old_run_edit` function
+1. [x] Remove `old_run_edit` function - ✅ Done 2025-01-21
 2. [ ] Add request validation with Pydantic
-3. [ ] Add logging for errors
-4. [ ] Use consistent response models
+3. [x] Add logging for errors - ✅ Done 2025-01-21
+4. [x] Use consistent response models - ✅ Done 2025-01-21
 
 ### Both
 1. [ ] Add `.gitignore` for build artifacts
-2. [ ] Add basic logging configuration
+2. [x] Add basic logging configuration - ✅ Done 2025-01-21
 3. [ ] Add README documentation
 
 ---
