@@ -170,21 +170,14 @@ schedule_unload_check()  # Called outside lock
 ## Quick Wins (Easy Low-Hanging Fruit)
 
 ### iOS App
-1. [x] Add constants for magic numbers (max images, field names) - ✅ Done 2025-01-21
-2. [x] Add prompt validation before submission - ✅ Done 2025-01-21
-3. [x] Remove duplicate image storage (keep only Data) - ✅ Done 2025-01-21
-4. [ ] Add `.gitignore` entries for derived data
+- [ ] Add `.gitignore` entries for derived data
 
 ### Server
-1. [x] Remove `old_run_edit` function - ✅ Done 2025-01-21
-2. [ ] Add request validation with Pydantic
-3. [x] Add logging for errors - ✅ Done 2025-01-21
-4. [x] Use consistent response models - ✅ Done 2025-01-21
+- [ ] Add request validation with Pydantic
 
 ### Both
-1. [ ] Add `.gitignore` for build artifacts
-2. [x] Add basic logging configuration - ✅ Done 2025-01-21
-3. [ ] Add README documentation
+- [ ] Add `.gitignore` for build artifacts
+- [ ] Add README documentation
 
 ---
 
