@@ -8,7 +8,7 @@ An AI-powered image editing application with iOS and web interfaces that uses na
 - 🖼️ **Multi-Image Support**: Combine elements from up to 3 images in a single edit
 - 📱 **iOS App**: Native SwiftUI application with full Photos integration
 - 🌐 **Web App**: Browser-based interface accessible from any device
-- 🤖 **Powered by Qwen-Image-Edit-2509**: State-of-the-art AI model for image transformation
+- 🤖 **Powered by Qwen-Image-Edit-2511**: State-of-the-art AI model for image transformation
 - 📊 **Real-time Progress**: Monitor generation status and progress
 - 💾 **Smart Memory Management**: Automatic model loading/unloading to optimize GPU usage
 - 🕐 **History Tracking**: Keep track of all your edits (iOS only)
@@ -112,6 +112,14 @@ See [CLAUDE.md](CLAUDE.md) for AI assistant development guidelines.
 - [API Documentation](docs/api.md)
 - [Web App Guide](docs/web-app.md)
 - [Getting Started](docs/GETTING_STARTED.md)
+
+## Contributing
+
+1. Fork the repository
+2. Create a feature branch (`git checkout -b feature/amazing-feature`)
+3. Commit your changes (`git commit -m 'Add amazing feature'`)
+4. Push to the branch (`git push origin feature/amazing-feature`)
+5. Open a Pull Request
 
 ## License
 
